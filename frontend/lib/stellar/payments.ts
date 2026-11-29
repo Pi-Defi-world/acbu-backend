@@ -65,6 +65,7 @@ export async function submitAcbuPaymentClient(params: {
   userSecret?: string;
   external?: { kit: StellarWalletsKit; address: string };
   signal?: AbortSignal;
+  onSubmitted?: (transactionHash: string) => void;
 }): Promise<{ transactionHash: string; sourceAddress: string }> {
   throwIfAborted(params.signal);
   const horizonUrl = await resolveHorizonUrl();
@@ -131,28 +132,26 @@ export async function submitAcbuPaymentClient(params: {
     }
     const signed = TransactionBuilder.fromXDR(signedTxXdr, networkPassphrase);
     const res = await server.submitTransaction(signed);
-    throwIfAborted(params.signal);
     const txHash = res.hash;
+    params.onSubmitted?.(txHash);
     // Poll Horizon briefly for the transaction to be included in a ledger.
     try {
       const timeoutMs = 60000;
       const started = Date.now();
       let found = false;
       while (Date.now() - started < timeoutMs) {
-        throwIfAborted(params.signal);
+        if (params.signal?.aborted) break;
         try {
           await server.transactions().transaction(txHash).call();
           found = true;
           break;
         } catch (err) {
-          throwIfAborted(params.signal);
+          if (params.signal?.aborted) break;
           await new Promise((r) => setTimeout(r, 2000));
         }
       }
-      throwIfAborted(params.signal);
       if (!found) logger.warn(`Stellar tx ${txHash} submitted but not found within ${timeoutMs}ms`);
     } catch (e) {
-      throwIfAborted(params.signal);
       logger.warn('Error polling Horizon for tx confirmation', e);
     }
     return { transactionHash: txHash, sourceAddress };
@@ -165,27 +164,25 @@ export async function submitAcbuPaymentClient(params: {
   const kp = Keypair.fromSecret(params.userSecret);
   tx.sign(kp);
   const res = await server.submitTransaction(tx);
-  throwIfAborted(params.signal);
   const txHash = res.hash;
+  params.onSubmitted?.(txHash);
   try {
     const timeoutMs = 60000;
     const started = Date.now();
     let found = false;
     while (Date.now() - started < timeoutMs) {
-      throwIfAborted(params.signal);
+      if (params.signal?.aborted) break;
       try {
         await server.transactions().transaction(txHash).call();
         found = true;
         break;
       } catch (err) {
-        throwIfAborted(params.signal);
+        if (params.signal?.aborted) break;
         await new Promise((r) => setTimeout(r, 2000));
       }
     }
-    throwIfAborted(params.signal);
     if (!found) logger.warn(`Stellar tx ${txHash} submitted but not found within ${timeoutMs}ms`);
   } catch (e) {
-    throwIfAborted(params.signal);
     logger.warn('Error polling Horizon for tx confirmation', e);
   }
   return { transactionHash: txHash, sourceAddress };

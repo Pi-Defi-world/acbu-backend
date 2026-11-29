@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -78,7 +78,11 @@ function throwIfAborted(signal: AbortSignal): void {
   throw new Error("Transfer canceled because the wallet disconnected.");
 }
 
-function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+function withAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  preserveSubmittedResult = false,
+): Promise<T> {
   if (signal.aborted) {
     return Promise.reject(
       signal.reason instanceof Error
@@ -89,6 +93,9 @@ function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => {
+      if (preserveSubmittedResult) {
+        return;
+      }
       signal.removeEventListener("abort", onAbort);
       reject(
         signal.reason instanceof Error
@@ -143,6 +150,11 @@ export default function SendPage() {
   const [, setLoadingContacts] = useState(true);
   const [submitError, setSubmitError] = useState("");
   const [sending, setSending] = useState(false);
+  const submittedOperationRef = useRef<{
+    key: string;
+    blockchainTxHash: string;
+    idempotencyKey: string;
+  } | null>(null);
   const [loadError, setLoadError] = useState("");
   const transferNetworkFeeText = getTransferNetworkFeeText(config);
 
@@ -293,8 +305,35 @@ export default function SendPage() {
     const { signal } = abortController;
     const stopWalletMonitoring: Array<() => void> = [];
     let activeExternalAddress: string | undefined;
+    let blockchainTxHash: string | undefined;
+    let reconciliationIdempotencyKey: string | undefined;
     try {
-      let blockchainTxHash: string | undefined;
+      const operationKey = JSON.stringify([to, amount, note]);
+      if (
+        submittedOperationRef.current &&
+        submittedOperationRef.current.key !== operationKey
+      ) {
+        submittedOperationRef.current = null;
+      }
+      if (!submittedOperationRef.current) {
+        submittedOperationRef.current = {
+          key: operationKey,
+          blockchainTxHash: "",
+          idempotencyKey:
+            globalThis.crypto?.randomUUID?.() ??
+            `transfer-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        };
+      }
+      blockchainTxHash =
+        submittedOperationRef.current.blockchainTxHash || undefined;
+      const idempotencyKey = submittedOperationRef.current.idempotencyKey;
+      reconciliationIdempotencyKey = idempotencyKey;
+      const rememberSubmittedHash = (transactionHash: string) => {
+        blockchainTxHash = transactionHash;
+        if (submittedOperationRef.current?.key === operationKey) {
+          submittedOperationRef.current.blockchainTxHash = transactionHash;
+        }
+      };
 
       // Client-signed path for direct Stellar addresses.
       if (looksLikeStellarAddress(to)) {
@@ -308,14 +347,16 @@ export default function SendPage() {
               `Local wallet (${sourceAddress.slice(0, 6)}…${sourceAddress.slice(-4)}) doesn't match the account on record (${stellarAddress.slice(0, 6)}…${stellarAddress.slice(-4)}). Re-import the correct seed from Settings, or update the wallet address, then retry.`,
             );
           }
-          const submit = await submitAcbuPaymentClient({
-            destination: to,
-            amount,
-            userSecret: secret,
-            signal,
-          });
-          throwIfAborted(signal);
-          blockchainTxHash = submit.transactionHash;
+          if (!blockchainTxHash) {
+            const submit = await submitAcbuPaymentClient({
+              destination: to,
+              amount,
+              userSecret: secret,
+              signal,
+              onSubmitted: rememberSubmittedHash,
+            });
+            rememberSubmittedHash(submit.transactionHash);
+          }
         } else {
           if (!kit) {
             throw new Error(
@@ -386,15 +427,21 @@ export default function SendPage() {
             window.clearInterval(walletCheckInterval),
           );
           const submit = await withAbort(
-            submitAcbuPaymentClient({
-              destination: to,
-              amount,
-              external: { kit, address },
-              signal,
-            }),
+            blockchainTxHash
+              ? Promise.resolve({
+                  transactionHash: blockchainTxHash,
+                  sourceAddress: address,
+                })
+              : submitAcbuPaymentClient({
+                  destination: to,
+                  amount,
+                  external: { kit, address },
+                  signal,
+                  onSubmitted: rememberSubmittedHash,
+                }),
             signal,
+            true,
           );
-          throwIfAborted(signal);
           const { address: finalAddress } = await withAbort(
             kit.getAddress(),
             signal,
@@ -427,8 +474,9 @@ export default function SendPage() {
           note,
           ...(blockchainTxHash ? { blockchain_tx_hash: blockchainTxHash } : {}),
         },
-        { ...opts, signal },
+        { ...opts, signal, idempotencyKey },
       );
+      submittedOperationRef.current = null;
       loadTransfers();
       refreshBalance();
       setShowConfirmDialog(false);
@@ -443,6 +491,48 @@ export default function SendPage() {
         setSelectedContact(null);
       }, 2500);
     } catch (e) {
+      await Promise.resolve();
+      await Promise.resolve();
+
+      if (blockchainTxHash) {
+        try {
+          await transfersApi.createTransfer(
+            {
+              to,
+              amount_acbu: amount,
+              note,
+              blockchain_tx_hash: blockchainTxHash,
+            },
+            {
+              ...opts,
+              idempotencyKey: reconciliationIdempotencyKey,
+            },
+          );
+          submittedOperationRef.current = null;
+          loadTransfers();
+          refreshBalance();
+          setShowConfirmDialog(false);
+          setShowSendDialog(false);
+          setLastSentAmount(amount);
+          setShowSuccessDialog(true);
+          setTimeout(() => {
+            setShowSuccessDialog(false);
+            setAmount("");
+            setNote("");
+            setCustomRecipient("");
+            setSelectedContact(null);
+          }, 2500);
+          return;
+        } catch (reconcileError) {
+          setSubmitError(
+            reconcileError instanceof Error
+              ? reconcileError.message
+              : "Transfer could not be reconciled",
+          );
+          return;
+        }
+      }
+
       setSubmitError(e instanceof Error ? e.message : "Transfer failed");
     } finally {
       stopWalletMonitoring.forEach((stop) => stop());
