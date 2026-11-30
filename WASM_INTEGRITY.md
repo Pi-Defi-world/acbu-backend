@@ -1,82 +1,43 @@
-# Soroban WASM integrity (W11-CAR-015, #1368)
+# WASM Integrity Verification
 
-## Current security boundary
+The `.github/workflows/verify-wasm-integrity.yml` workflow checks SHA-256 checksums for
+Soroban/Stellar WASM artifacts present in this repository. It validates existing binaries;
+it does not compile contract source code.
 
-The backend repository contains **no compiled contract WASM artifacts**. The previous
-integrity workflow quietly passed with zero binaries and checked an optional
-`.wasm-checksums` file. It also did not verify the ZK verifier. That is not an
-acceptable deployment integrity check.
+## How it works
 
-This change adds a **fail-closed** verifier for nine WASMs produced by the audited
-`Pi-Defi-world/acbu-smart-contract` workspace, including `zk_verifier.wasm`.
-The CI workflow checks out **an immutable upstream commit**, compiles the nine
-binaries, and compares their SHA-256 values against an **independently approved**
-`.wasm-checksums` file in this backend repository. Missing lock, missing binary,
-wrong digest, reused digest, invalid WASM header, symlinked file, or unknown WASM
-binary fails the job. A fresh build never automatically updates the approved lock.
+The workflow runs on pushes and pull requests targeting `main`, `dev`, or `develop` when
+`contracts/**`, `wasm/**`, `.wasm-checksums`, or the workflow itself changes. It can also
+be started manually with `workflow_dispatch`.
 
-The exact audited source revision is pinned in
-`.github/workflows/verify-wasm-integrity.yml`. Toolchain: Rust 1.88.0,
-`wasm32-unknown-unknown`, release profile, Cargo.lock (`cargo build --locked`).
-Updating the source revision or build settings **requires a new reviewed lock**.
+The job scans the checkout for `*.wasm` files, then:
 
-## Required approved artifacts
+1. Runs `sha256sum --check .wasm-checksums` to fail on missing or mismatched recorded
+   checksums.
+2. Checks that each discovered WASM path is registered in `.wasm-checksums`.
+3. Emits a warning for checksum entries that refer to files that no longer exist.
+4. If there are no WASM files, skips checksum verification successfully.
 
-| Contract | Release WASM |
-| --- | --- |
-| ACBU burning | `acbu_burning.wasm` |
-| ACBU escrow | `acbu_escrow.wasm` |
-| ACBU lending pool | `acbu_lending_pool.wasm` |
-| ACBU minting | `acbu_minting.wasm` |
-| ACBU multisig | `acbu_multisig.wasm` |
-| ACBU oracle | `acbu_oracle.wasm` |
-| ACBU reserve tracker | `acbu_reserve_tracker.wasm` |
-| ACBU savings vault | `acbu_savings_vault.wasm` |
-| ZK verifier | `zk_verifier.wasm` |
+The workflow does not build Rust crates or produce WASM artifacts.
 
-**Candidate baseline pending independent approval:** The nine real SHA-256
-values proposed in `.wasm-checksums` were taken from GitHub Actions run
-[#44879682265](https://github.com/Peaostrel/acbu-backend/actions/runs/44879682265),
-artifact `candidate-wasm-sha256`. This run checked out immutable contract-source
-revision `3160312a7c9334447be81ebe17ca2f5e3fa83057`, used Rust 1.88.0,
-and completed `cargo build --locked --release --target wasm32-unknown-unknown`
-for all nine binaries. The manifest contains nine distinct checksums with the
-expected filenames and format.
+## Contract build verification scope
 
-**Passing CI is not independent approval.** A maintainer or security reviewer
-must verify the pinned source and reproducibility of these compiled binaries
-before approving the manifest. Do not copy the **token import** SHA-256
-(`soroban_token_contract.wasm`) into this file: it belongs to a *different*
-binary. Regenerating checksums in CI may produce candidates for review but must
-never overwrite the approved lock.
+The integrity workflow in this backend repository is an artifact checksum check, not a
+contract build matrix. The backend checkout does not contain a Rust workspace or contract
+crate manifests; its Soroban contract references are diagnostic strings in
+`src/services/stellar/sorobanInvokeErrors.ts`. Consequently, this workflow cannot compile
+the contract workspace from this checkout.
 
-## Establishing a real approved SHA-256 baseline
+Issue `Pi-Defi-world/acbu-backend#1380` requests compiling and verifying all nine contracts,
+including the additional `savings_vault`, `lending_pool`, `escrow`, and `multisig` contracts.
+Implementing that build-matrix check requires running it in, or explicitly checking out,
+the repository that contains the contract workspace. Adding those build targets to this
+backend workflow without that source workspace would not verify the contracts and could
+make CI fail.
 
-1. Run **Verify WASM Integrity** on GitHub Actions (or reproduce the pinned
-   source build in a controlled environment). The workflow generates the
-   `candidate-wasm-sha256` artifact from the actual compiled binaries, even if
-   the final approval gate fails because the lock is not yet present.
-2. Review the source commit, pinned dependencies, build toolchain, outputs and
-   binary provenance. Independently reproduce the build where feasible and
-   investigate any differences.
-3. Review and approve the **proposed** `.wasm-checksums` lock in the PR,
-   or regenerate it from independently reproduced binaries if they differ.
-   The file must contain **exactly nine distinct entries**,
-   one per filename above, in standard `sha256sum` format:
+## Registering a new WASM artifact
 
-   ```text
-   <64 lowercase hex digits>  acbu_burning.wasm
-   ...
-   <64 lowercase hex digits>  zk_verifier.wasm
-   ```
-
-   The example placeholders are explanatory only; the verification script
-   rejects them. Lock changes require security review and should be paired
-   with source-revision changes when upgrading a contract.
-4. Rerun the workflow and require a green **Verify nine pinned contract WASMs**
-   status plus independent security approval before any dependent build or deployment.
-
-Local check with compiled artifacts:
+After compiling a Soroban contract, add its checksum to `.wasm-checksums`:
 
 ```bash
 node --test tests/wasmIntegrity.test.js
