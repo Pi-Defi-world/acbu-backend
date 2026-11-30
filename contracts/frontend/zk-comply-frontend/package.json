@@ -4,9 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "node init && vite",
-    "build": "node init && tsc -b && vite build",
-    "preview": "vite preview"
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "test:poseidon2": "node scripts/verify-poseidon2-differential.mjs"
   },
   "dependencies": {
     "@aztec/bb.js": "0.87.0",

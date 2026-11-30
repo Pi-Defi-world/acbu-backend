@@ -40,72 +40,44 @@ make CI fail.
 After compiling a Soroban contract, add its checksum to `.wasm-checksums`:
 
 ```bash
-# From the repository root
-sha256sum path/to/contract.wasm >> .wasm-checksums
-
-# Or regenerate the full file for all WASM artifacts at once
-find . -name "*.wasm" \
-  -not -path "./.git/*" \
-  -not -path "./node_modules/*" \
-  | xargs sha256sum > .wasm-checksums
+node --test tests/wasmIntegrity.test.js
+node scripts/ci/verify-wasm-integrity.js --dir path/to/target/wasm32-unknown-unknown/release --print-candidates
+node scripts/ci/verify-wasm-integrity.js --dir path/to/target/wasm32-unknown-unknown/release --lock .wasm-checksums
 ```
 
-Commit both the `.wasm` file and the updated `.wasm-checksums` in the same PR.
+The main backend CI and staging deployment pipelines consume the reusable
+workflow as a required dependency. Their integrity check **must not** be
+suppressed with `|| true`, `continue-on-error`, or a "no WASM found" pass path.
 
-## Updating a checksum after a legitimate contract upgrade
+## Deployment scope and separate source-repository controls
 
-Rebuilding a contract produces a new binary with a different checksum. To update:
+This gate covers the **backend's** CI and staging deployment decisions and the
+nine approved binaries compiled from pinned source. It does not by itself
+change `Pi-Defi-world/acbu-smart-contract`'s independent on-chain deployment
+workflow. That repository's `deploy.yml` currently tolerates failure of
+`verify_deployment.sh` (`|| true`); its maintainers must remove that bypass and
+verify the same approved artifact digests **at the point of actual on-chain
+submission**. A backend status check alone cannot prove that independently
+submitted on-chain bytecode matches reviewed artifacts.
 
-```bash
-# Recompute the checksum for the specific file
-sha256sum path/to/contract.wasm
+## Separate Soroban performance and budget guard
 
-# Replace the old entry in .wasm-checksums, then regenerate if needed
-find . -name "*.wasm" \
-  -not -path "./.git/*" \
-  -not -path "./node_modules/*" \
-  | xargs sha256sum > .wasm-checksums
-```
+WASM integrity checks are **not** a substitute for contract performance checks.
+The pre-existing `.github/workflows/soroban-contract-benchmarks.yml` and
+`scripts/ci/check-contract-budget.js` cover budget ceilings for contract
+binaries and invocations independently of the SHA-256 approval lock:
 
-Commit the updated `.wasm-checksums` alongside the new `.wasm` file. The PR must include
-both; a checksum-only update without the corresponding binary (or vice versa) will fail
-the workflow.
+- Maximum WASM binary size: 256 KiB (262,144 bytes)
+- Maximum CPU instructions: 100,000,000 per invocation
+- Maximum memory: 40 MiB (41,943,040 bytes)
+- Maximum storage read/write: 1 MiB (1,048,576 bytes)
 
-## Removing a contract
-
-Delete the `.wasm` file and remove its line from `.wasm-checksums`. The workflow will warn
-about stale entries to catch cases where the file was deleted but the checksum was not cleaned up.
-
-## Soroban contract references in this backend
-
-The backend currently references WASM in error-message strings only
-(`src/services/stellar/sorobanInvokeErrors.ts`). These are diagnostic hints about which
-contract binary to rebuild when a Soroban invocation fails — they are not compiled artifacts.
-
-When compiled contract binaries are added to this repository, place them under `contracts/`
-or `wasm/` and follow the registration steps above.
-
-## Soroban Contract Performance & Budget Guard
-
-The `.github/workflows/soroban-contract-benchmarks.yml` workflow and `scripts/ci/check-contract-budget.js` script enforce budget ceilings and measure performance for Soroban smart contracts (`acbu-smart-contract`, `ultrahonk-soroban-verifier`, and local WASM binaries):
-
-- **Max WASM Binary Size**: 256 KB (262,144 bytes)
-- **Max CPU Instructions**: 100,000,000 instructions per contract invocation
-- **Max Memory Bytes**: 40 MB (41,943,040 bytes)
-- **Max Storage Read/Write**: 1 MB (1,048,576 bytes)
-
-### Running Budget Checks Locally
+Local checks:
 
 ```bash
-# Scan default contract directories
 node scripts/ci/check-contract-budget.js
-
-# Custom budget limits via environment variables
 MAX_WASM_SIZE_KB=300 MAX_CPU_INSTRUCTIONS=120000000 node scripts/ci/check-contract-budget.js --dir contracts
 ```
 
-## Workflow files
-
-- Integrity Guard: `.github/workflows/verify-wasm-integrity.yml`
-- Performance & Budget Guard: `.github/workflows/soroban-contract-benchmarks.yml`
-
+These checks must remain in place; passing the nine-hash integrity gate does
+not imply compliance with any of the limits above.
