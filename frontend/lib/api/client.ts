@@ -81,6 +81,7 @@ export function getApiErrorString(e: unknown): string {
 
 export interface RequestOptions {
   signal?: AbortSignal;
+  idempotencyKey?: string;
   /** Number of retry attempts on 5xx errors or network drops. Defaults to 3. */
   retries?: number;
   /** Base delay time in milliseconds for exponential backoff retry logic. */
@@ -108,6 +109,9 @@ async function request<T>(
   const headers: Record<string, string> = {};
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
+  }
+  if (opts.idempotencyKey) {
+    headers['Idempotency-Key'] = opts.idempotencyKey;
   }
 
   // Create our own AbortController for timeout, independent of caller's signal
