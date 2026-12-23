@@ -301,6 +301,23 @@ const envSchema = z.object({
   AUTH_BRUTE_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
   AUTH_BRUTE_LOCKOUT_MS: z.coerce.number().int().positive().default(900000),
   CAPTCHA_SECRET: z.string().optional(),
+  CAPTCHA_ENFORCEMENT: z
+    .string()
+    .toLowerCase()
+    .pipe(z.enum(["off", "optional", "strict"]))
+    .default("optional"),
+  MINT_CONFIRMATION_SECRET: z.string().optional(),
+  LICENSED_JURISDICTIONS: z.string().default("RWA"),
+  JURISDICTION_ENFORCE: z
+    .string()
+    .toLowerCase()
+    .pipe(z.enum(["true", "false"]))
+    .default("false"),
+  KYC_OPERATING_MODEL: z
+    .string()
+    .toLowerCase()
+    .pipe(z.enum(["direct", "partner"]))
+    .default("direct"),
   WEBHOOK_URL: z.string().optional(),
   WEBHOOK_SECRET: z.string().optional(),
   BILLS_WEBHOOK_SECRET: z.string().optional(),
@@ -787,22 +804,6 @@ export const config = {
     signatureBypass: webhookBypassEnabled,
     timestampToleranceMs: env.WEBHOOK_TIMESTAMP_TOLERANCE_MS,
   },
-  corsOrigins: parseCorsOrigins(env.CORS_ORIGIN),
-  stellarRpc: {
-    horizonUrls: parseEndpointPool(
-      env.STELLAR_HORIZON_URLS,
-      env.STELLAR_HORIZON_URL ?? "https://horizon-testnet.stellar.org",
-    ),
-    sorobanRpcUrls: parseEndpointPool(
-      env.STELLAR_SOROBAN_RPC_URLS,
-      env.STELLAR_SOROBAN_RPC_URL ?? "https://soroban-testnet.stellar.org",
-    ),
-    circuitBreakerThreshold: env.STELLAR_RPC_CIRCUIT_BREAKER_THRESHOLD,
-    circuitBreakerCooldownMs: env.STELLAR_RPC_CIRCUIT_BREAKER_COOLDOWN_MS,
-    requestTimeoutMs: env.STELLAR_RPC_REQUEST_TIMEOUT_MS,
-  },
-  // ... remaining config consumers are unchanged and read from `env` as before
-};
 
   // Limits are NOT exposed here on purpose. `config.limits` existed but had no
   // readers anywhere in the codebase, so a second copy of the retail/business/
@@ -817,6 +818,19 @@ export const config = {
     bruteMaxAttempts: env.AUTH_BRUTE_MAX_ATTEMPTS,
     bruteLockoutMs: env.AUTH_BRUTE_LOCKOUT_MS,
     captchaSecret: env.CAPTCHA_SECRET,
+    captchaEnforcement: env.CAPTCHA_ENFORCEMENT,
+  },
+
+  mint: {
+    confirmationSecret: env.MINT_CONFIRMATION_SECRET,
+  },
+
+  jurisdiction: {
+    licensedJurisdictions: env.LICENSED_JURISDICTIONS.split(",")
+      .map((code) => code.trim().toUpperCase())
+      .filter(Boolean),
+    enforce: env.JURISDICTION_ENFORCE === "true",
+    kycOperatingModel: env.KYC_OPERATING_MODEL,
   },
 
   openai: {
